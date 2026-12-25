@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Лавочки рядом</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+header{padding:10px 14px;background:#1f6f4a;color:#fff;font-weight:600}
+#status{font-weight:400;font-size:13px;opacity:.9;margin-top:2px}
+#wrap{flex:1;position:relative;min-height:0}
+#map{position:absolute;inset:0}
+#cross{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:36px;color:#c0392b;z-index:1000;pointer-events:none}
+nav{display:flex;gap:8px;padding:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom));background:#fff}
+button,.btn{flex:1;border:0;border-radius:10px;padding:12px 8px;font-size:15px;background:#e8efe9;color:#153d2a;cursor:pointer;text-align:center;text-decoration:none}
+button.main{background:#1f6f4a;color:#fff}
+dialog{border:0;border-radius:14px;padding:18px;width:min(320px,85vw)}
+dialog label{display:block;margin:10px 0;font-size:15px}
+dialog select{width:100%;padding:8px;font-size:15px;margin-top:4px}
+dialog .row{display:flex;gap:8px;margin-top:14px}
+.pop{min-width:190px}.pop button,.pop .btn{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:9px;font-size:14px;color:#153d2a}
+</style>
+</head>
+<body>
+<header>Лавочки рядом<div id="status">Загружаю карту…</div></header>
+<div id="wrap"><div id="map"></div><div id="cross">✛</div></div>
+<nav id="bar">
+  <button class="main" id="near">Ближайшая</button>
+  <button id="add">Добавить</button>
+  <button id="load">Обновить</button>
+</nav>
+<nav id="addbar" hidden>
+  <button class="main" id="here">Поставить здесь</button>
+  <button id="cancel">Отмена</button>
+</nav>
+<dialog id="form">
+  <b>Лавочка</b>
+  <label>Состояние<select id="cond"><option>обычная</option><option>новая</option><option>старая</option><option>сломанная</option></select></label>
+  <label>Оценка<select id="stars"><option value="0">без оценки</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option></select></label>
+  <label><input type="checkbox" id="back"> Есть спинка</label>
+  <label><input type="checkbox" id="shade"> В тени</label>
+  <div class="row"><button id="close">Отмена</button><button class="main" id="save">Сохранить</button></div>
+</dialog>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d } catch { return d } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { say('Не удалось сохранить на этом телефоне') } };
+
+let mine = read('benches', {});   // добавленные и отредактированные
+let gone = read('gone', {});      // отмеченные как отсутствующие
+let osm = read('osm', {});        // последняя загрузка из OpenStreetMap
+let me = null, editing = null, markers = {};
+
+const map = L.map('map', {zoomControl: false}).setView([43.2389, 76.9286], 15);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+const all = () => Object.values({...osm, ...mine}).filter(b => !gone[b.id]);
+const color = c => ({'новая':'#1e9e54','старая':'#d98c1f','сломанная':'#c0392b'}[c] || '#2f6fb0');
+
+function popup(b) {
+  const el = document.createElement('div');
+  el.className = 'pop';
+  const info = [b.cond ? 'Состояние: ' + b.cond : 'Ещё не оценена',
+    b.stars ? '★'.repeat(b.stars) : '', b.back ? 'есть спинка' : '', b.shade ? 'в тени' : ''].filter(Boolean);
+  el.innerHTML = '<b>Лавочка</b><br>' + info.join('<br>');
+  const route = document.createElement('a');
+  route.className = 'btn'; route.target = '_blank'; route.textContent = 'Маршрут';
+  route.href = `https://www.google.com/maps/dir/?api=1&destination=${b.lat},${b.lng}&travelmode=walking`;
+  const edit = document.createElement('button');
+  edit.textContent = 'Оценить'; edit.onclick = () => openForm(b);
+  const del = document.createElement('button');
+  del.textContent = 'Лавочки здесь нет';
+  del.onclick = () => { if (confirm('Скрыть эту лавочку?')) { gone[b.id] = 1; write('gone', gone); draw(); } };
+  el.append(route, edit, del);
+  return el;
+}
+
+function draw() {
+  layer.clearLayers(); markers = {};
+  for (const b of all()) {
+    markers[b.id] = L.circleMarker([b.lat, b.lng], {radius: 9, color: '#fff', weight: 2, fillColor: color(b.cond), fillOpacity: 1})
+      .bindPopup(() => popup(b)).addTo(layer);
+  }
+}
+
+const servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+
+// Загружает лавочки по заданной области, пробуя серверы по очереди. false = не удалось
+async function fetchBenches(area) {
+  const q = `[out:json][timeout:20];nwr["amenity"="bench"](${area});out center;`;
+  for (const url of servers) {
+    try {
+      const r = await fetch(url, {method: 'POST', body: new URLSearchParams({data: q}), signal: AbortSignal.timeout(20000)});
+      if (!r.ok) continue;
+      const data = await r.json();
+      if (data.remark && !data.elements.length) continue;
+      for (const e of data.elements) {
+        const id = e.type + e.id, p = e.center || e;
+        osm[id] = {id, lat: p.lat, lng: p.lon, back: e.tags?.backrest === 'yes'};
+      }
+      write('osm', osm); draw();
+      return data.elements.length;
+    } catch {}
+  }
+  return false;
+}
+
+async function load() {
+  if (map.getZoom() < 14) return say('Приблизьте карту и нажмите «Обновить»');
+  say('Ищу лавочки в этой части города…');
+  const s = map.getBounds().pad(0.3);
+  const n = await fetchBenches(`${s.getSouth()},${s.getWest()},${s.getNorth()},${s.getEast()}`);
+  say(n === false ? 'Нет связи с базой лавочек. Попробуйте чуть позже'
+    : n ? `Найдено в OpenStreetMap: ${n}` : 'Здесь лавочек в базе пока нет. Добавьте первую!');
+}
+
+function locate() {
+  return new Promise((ok, fail) => {
+    if (!navigator.geolocation) return fail();
+    navigator.geolocation.getCurrentPosition(p => {
+      const ll = L.latLng(p.coords.latitude, p.coords.longitude);
+      if (me) me.setLatLng(ll);
+      else me = L.circleMarker(ll, {radius: 7, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1}).addTo(map).bindTooltip('Вы здесь');
+      ok(ll);
+    }, fail, {enableHighAccuracy: true, timeout: 10000});
+  });
+}
+
+$('near').onclick = async () => {
+  say('Определяю, где вы…');
+  let from, note = '';
+  try { from = await locate(); }
+  catch (e) { from = map.getCenter(); note = e && e.code === 1 ? ' (от центра карты: доступ к геолокации запрещён)' : ' (от центра карты: не удалось определить, где вы)'; }
+  map.setView(from, 17, {animate: false});
+  let best, dist, failed = false;
+  const nearest = () => { best = null; dist = Infinity;
+    for (const b of all()) { const d = from.distanceTo([b.lat, b.lng]); if (d < dist) { best = b; dist = d; } } };
+  for (const radius of [500, 2000, 5000]) {
+    say(`Ищу в радиусе ${radius} м…`);
+    failed = await fetchBenches(`around:${radius},${from.lat},${from.lng}`) === false;
+    nearest();
+    if (failed || dist <= radius) break;
+  }
+  if (!best) return say((failed ? 'Нет связи с базой лавочек. Попробуйте чуть позже' : 'В радиусе 5 км лавочек в базе нет. Добавьте первую!') + note);
+  if (failed) note += ' (база недоступна, ищу среди сохранённых)';
+  map.fitBounds([from, [best.lat, best.lng]], {padding: [70, 70], maxZoom: 18, animate: false});
+  markers[best.id].openPopup();
+  say(`Ближайшая: около ${Math.round(dist)} м по прямой${note}`);
+};
+
+function adding(on) {
+  $('bar').hidden = on; $('addbar').hidden = !on;
+  $('bar').style.display = on ? 'none' : 'flex';
+  $('addbar').style.display = on ? 'flex' : 'none';
+  $('cross').style.display = on ? 'block' : 'none';
+  if (on) { map.closePopup(); say('Передвиньте карту так, чтобы крестик был на лавочке'); }
+}
+function openForm(b) {
+  editing = b;
+  $('cond').value = b.cond || 'обычная';
+  $('stars').value = b.stars || 0;
+  $('back').checked = !!b.back;
+  $('shade').checked = !!b.shade;
+  $('form').showModal();
+}
+adding(false);
+$('add').onclick = async () => { adding(true); try { map.setView(await locate(), 18) } catch {} };
+$('cancel').onclick = () => { adding(false); say('Добавление отменено') };
+$('here').onclick = () => { const c = map.getCenter(); adding(false); openForm({id: 'my' + Date.now(), lat: c.lat, lng: c.lng}); };
+$('close').onclick = () => $('form').close();
+$('save').onclick = () => {
+  mine[editing.id] = {...editing, cond: $('cond').value, stars: +$('stars').value, back: $('back').checked, shade: $('shade').checked};
+  write('benches', mine); $('form').close(); map.closePopup(); draw(); say('Сохранено');
+};
+$('load').onclick = load;
+
+draw();
+load();
+</script>
+</body>
+</html>
